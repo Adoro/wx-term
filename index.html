@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weather terminal</title>
+<meta name="claude:search" content="A weather app styled as an old-school green phosphor CRT terminal. Live data from the Open-Meteo API. Type commands like weather and a city name to get current conditions and a five-day forecast drawn in ASCII art. Retro computer, command line, DOS or Unix shell look with scanlines and a blinking cursor.">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#020a03">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#020a03;--ph:#33ff66;--dim:#1a9c3e;--hi:#b8ffc9;--warn:#ffcc33;--err:#ff5c5c}
+:root.amber{--ph:#ffb000;--dim:#a86f00;--hi:#ffe2a0}
+:root.white{--ph:#d8e4e0;--dim:#7d8c88;--hi:#ffffff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#000;color:var(--ph);font:clamp(17px,5.4vw,24px)/1.2 VT323,ui-monospace,Menlo,Consolas,monospace;overflow:hidden}
+#crt{position:fixed;inset:0;background:radial-gradient(ellipse at center,#06200c 0%,var(--bg) 70%,#000 100%);display:flex;flex-direction:column;padding:14px 16px calc(10px + env(safe-area-inset-bottom));text-shadow:0 0 4px var(--ph),0 0 12px color-mix(in srgb,var(--ph) 40%,transparent)}
+:root.amber #crt{background:radial-gradient(ellipse at center,#201500 0%,#0a0700 70%,#000 100%)}
+:root.white #crt{background:radial-gradient(ellipse at center,#141a18 0%,#070909 70%,#000 100%)}
+#crt::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:2;background:repeating-linear-gradient(to bottom,rgba(0,0,0,.28) 0 1px,transparent 1px 3px)}
+#crt::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:3;box-shadow:inset 0 0 120px rgba(0,0,0,.9);border-radius:18px}
+#bar{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:2px solid var(--dim);padding-bottom:4px;margin-bottom:8px;color:var(--dim);white-space:nowrap;overflow:hidden}
+#bar b{color:var(--bg);background:var(--ph);font-weight:normal;padding:0 6px;text-shadow:none}
+#out{flex:1;overflow-y:auto;overflow-x:hidden;white-space:pre-wrap;word-break:break-word;scrollbar-width:none;padding-bottom:6px}
+#out::-webkit-scrollbar{display:none}
+.l{min-height:1.2em;white-space:pre;overflow-x:auto;scrollbar-width:none}.l::-webkit-scrollbar{display:none}.wrap{white-space:pre-wrap}
+.dim{color:var(--dim)}.hi{color:var(--hi)}.warn{color:var(--warn)}.err{color:var(--err)}
+.art{white-space:pre;overflow-x:auto;color:var(--hi);line-height:1.05}
+.inv{background:var(--ph);color:var(--bg);text-shadow:none;padding:0 4px}
+a{color:var(--hi)}
+form{display:flex;align-items:center;gap:8px;border-top:2px solid var(--dim);padding-top:6px}
+#ps{color:var(--hi);white-space:nowrap}
+#cmd{flex:1;background:transparent;border:0;outline:0;color:var(--ph);font:inherit;font-size:max(1em,16px);caret-color:var(--ph);text-shadow:inherit;padding:6px 0;min-height:44px}
+#keys{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+#keys button{font:inherit;font-size:.9em;background:transparent;color:var(--ph);border:2px solid var(--dim);padding:4px 10px;min-height:44px;cursor:pointer;text-shadow:inherit}
+#keys button:active,#keys button:focus-visible{background:var(--ph);color:var(--bg);text-shadow:none;outline:0}
+.cur::after{content:"█";animation:b 1s steps(1) infinite}
+@keyframes b{50%{opacity:0}}
+@keyframes flick{0%,100%{opacity:1}50%{opacity:.96}}
+#crt{animation:flick .15s infinite}
+@media(prefers-reduced-motion:reduce){#crt,.cur::after{animation:none}}
+@media(min-width:900px){body{font-size:24px}#out,form,#keys,#bar{max-width:1100px;width:100%;margin-inline:auto}}
+</style>
+</head>
+<body>
+<div id="crt">
+  <div id="bar"><span><b>WX-TERM</b> <span class="sat">SAT-LINK</span></span><span id="clk">--:--:--</span></div>
+  <div id="out" aria-live="polite"></div>
+  <form id="f" autocomplete="off">
+    <label id="ps" for="cmd">C:\WX&gt;</label>
+    <input id="cmd" enterkeyhint="go" autocapitalize="off" spellcheck="false" placeholder="type help" aria-label="Command">
+  </form>
+  <div id="keys">
+    <button type="button" data-c="weather ">WEATHER</button>
+    <button type="button" data-c="weather here">HERE</button>
+    <button type="button" data-c="again">AGAIN</button>
+    <button type="button" data-c="units">C / F</button>
+    <button type="button" data-c="theme">THEME</button>
+    <button type="button" data-c="help">HELP</button>
+    <button type="button" data-c="clear">CLS</button>
+  </div>
+</div>
+<script>
+{
+const $=i=>document.getElementById(i),out=$('out'),cmd=$('cmd');
+const store={get(k,d){try{const v=localStorage.getItem('wx.'+k);return v==null?d:JSON.parse(v)}catch{return d}},set(k,v){try{localStorage.setItem('wx.'+k,JSON.stringify(v))}catch{}}};
+const st={units:store.get('units','C'),theme:store.get('theme','green'),last:store.get('last',''),hist:store.get('hist',[]),busy:false};
+const themes=['green','amber','white'];
+const applyTheme=()=>{document.documentElement.className=st.theme==='green'?'':st.theme};
+applyTheme();
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const scroll=()=>{out.scrollTop=out.scrollHeight};
+function print(t='',c=''){const d=document.createElement('div');d.className='l '+c;d.textContent=t;out.appendChild(d);scroll();return d}
+async function type(t,c='',ms=12){const d=print('',c);for(const ch of t){d.textContent+=ch;if(ms)await sleep(ms)}scroll();return d}
+
+setInterval(()=>{const n=new Date();$('clk').textContent=n.toLocaleDateString(undefined,{month:'short',day:'2-digit'}).toUpperCase()+' '+n.toTimeString().slice(0,8)},1000);
+
+const ART={
+clear:["   \\   /    ","    .-.     "," -(   )-    ","    `-'     ","   /   \\    "],
+partly:["  \\  /      ",' _ /"".-.   ','   \\_(   ). ','   /(___(__)','            '],
+cloudy:["            ","     .--.   ","  .-(    ). "," (___.__)__)","            "],
+rain:["     .-.    ","    (   ).  ","   (___(__) ","   ' ' ' '  ","  ' ' ' '   "],
+drizzle:["     .-.    ","    (   ).  ","   (___(__) ","    ,  ,  , ","   ,  ,  ,  "],
+storm:["     .-.    ","    (   ).  ","   (___(__) ","   ' /_' '  ","  ' ' /'    "],
+snow:["     .-.    ","    (   ).  ","   (___(__) ","    *  *  * ","   *  *  *  "],
+fog:["            "," _ - _ - _ -","  _ - _ - _ "," _ - _ - _ -","            "],
+wind:["            ","  ~~~~~~>   ","    ~~~~~~> ","  ~~~~~>    ","            "]
+};
+const ICON={clear:'SUN ',partly:'PTLY',cloudy:'CLDY',rain:'RAIN',drizzle:'DRZL',storm:'STRM',snow:'SNOW',fog:'FOG ',wind:'WIND'};
+const T=c=>c==null||isNaN(c)?'--':st.units==='F'?Math.round(c*9/5+32)+'F':Math.round(c)+'C';
+const W=k=>k==null||isNaN(k)?'--':st.units==='F'?Math.round(k/1.609)+' mph':Math.round(k)+' km/h';
+const pad=(s,n)=>{s=String(s);return s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length)};
+
+const WMO=c=>c===0?['clear','Clear sky']:c<=2?['partly',c===1?'Mainly clear':'Partly cloudy']:c===3?['cloudy','Overcast']:c<=48?['fog','Fog']:c<=57?['drizzle','Drizzle']:c<=67?['rain','Rain']:c<=77?['snow','Snow']:c<=82?['rain','Rain showers']:c<=86?['snow','Snow showers']:['storm','Thunderstorm'];
+const DIRS=['N','NE','E','SE','S','SW','W','NW'];
+const getJSON=async u=>{const r=await fetch(u);if(!r.ok)throw new Error('HTTP '+r.status);return r.json()};
+
+async function geocode(place){
+  const g=await getJSON('https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name='+encodeURIComponent(place));
+  const r=g.results?.[0];if(!r)return null;
+  return {lat:r.latitude,lon:r.longitude,name:r.name,region:r.admin1||'',country:r.country||''};
+}
+function here(){return new Promise((ok,no)=>{if(!navigator.geolocation)return no(new Error('no gps'));navigator.geolocation.getCurrentPosition(p=>ok({lat:p.coords.latitude,lon:p.coords.longitude,name:'Your location',region:'',country:''}),no,{timeout:10000})})}
+
+async function fetchWx(loc){
+  const u=`https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&timezone=auto&forecast_days=5`+
+    '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m'+
+    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max';
+  const w=await getJSON(u),c=w.current,dl=w.daily,[code,cond]=WMO(c.weather_code);
+  return {
+    location:loc.name+(loc.region&&loc.region!==loc.name?', '+loc.region:''),country:loc.country,
+    observed:String(c.time).slice(11,16)+' LOCAL',condition:cond,code,
+    temp_c:c.temperature_2m,feels_c:c.apparent_temperature,humidity:c.relative_humidity_2m,
+    wind_kph:c.wind_speed_10m,wind_dir:DIRS[Math.round(c.wind_direction_10m/45)%8],
+    forecast:dl.time.map((t,i)=>({day:new Date(t+'T12:00').toLocaleDateString('en',{weekday:'short'}),code:WMO(dl.weather_code[i])[0],hi_c:dl.temperature_2m_max[i],lo_c:dl.temperature_2m_min[i],rain_pct:dl.precipitation_probability_max[i]})),
+    sources:['https://open-meteo.com/']
+  };
+}
+
+async function weather(place){
+  place=place.trim()||st.last;
+  if(!place){print('USAGE: weather <city>   or   weather here','warn');return}
+  await type(`> DIALING SAT-LINK FOR "${place.toUpperCase()}"`,'dim',8);
+  const sp='|/-\\',line=print('','dim');let i=0;const t0=Date.now();
+  const iv=setInterval(()=>{const s=(Date.now()-t0)/1000;const bars=Math.min(12,Math.floor(s*8));line.textContent=`  [${'#'.repeat(bars)}${'.'.repeat(12-bars)}] ${sp[i++%4]} RECEIVING...`;scroll()},80);
+  let d;
+  try{
+    const loc=/^(here|me|gps)$/i.test(place)?await here():await geocode(place);
+    if(!loc){clearInterval(iv);line.textContent='  [ABORT]';print(`ERR 404: NO STATION FOUND FOR "${place.toUpperCase()}"`,'err');return}
+    d=await fetchWx(loc);
+  }catch(e){clearInterval(iv);line.textContent='  [ABORT]';
+    print(e?.code===1?'ERR 403: LOCATION PERMISSION DENIED.':'ERR 503: SAT-LINK DOWN. Check your connection and retry.','err');return}
+  clearInterval(iv);line.textContent='  [############] OK';
+  st.last=place;store.set('last',place);
+  await render(d);
+}
+
+async function render(d){
+  const code=ART[d.code]?d.code:'cloudy';
+  print('');
+  print('+'+'='.repeat(30)+'+','dim');
+  print('  '+String(d.location||'').toUpperCase()+(d.country?', '+String(d.country).toUpperCase():''),'hi');
+  print('  OBS '+String(d.observed||'NOW'),'dim');
+  print('+'+'='.repeat(30)+'+','dim');
+  const info=[
+    String(d.condition||'').toUpperCase(),
+    'TEMP  '+T(d.temp_c),
+    'FEELS '+T(d.feels_c),
+    'WIND  '+String(d.wind_dir||'')+' '+W(d.wind_kph),
+    'HUMID '+(d.humidity??'--')+'%'
+  ];
+  for(let r=0;r<5;r++){print(ART[code][r]+(info[r]||''),r===1?'hi':'');await sleep(40)}
+  const fc=Array.isArray(d.forecast)?d.forecast.slice(0,5):[];
+  if(fc.length){
+    print('');print(' 5-DAY OUTLOOK','inv');print(' DAY WX   LO            HI     RAIN','dim');
+    const lo=Math.min(...fc.map(f=>+f.lo_c).filter(n=>!isNaN(n))),hi=Math.max(...fc.map(f=>+f.hi_c).filter(n=>!isNaN(n)));
+    for(const f of fc){
+      const a=Math.round(((+f.lo_c-lo)/((hi-lo)||1))*8),b=Math.max(a+1,Math.round(((+f.hi_c-lo)/((hi-lo)||1))*8));
+      const bar=' '.repeat(a)+'#'.repeat(b-a)+' '.repeat(Math.max(0,8-b));
+      print(` ${pad(String(f.day||'').toUpperCase(),3)} ${ICON[f.code]||'????'} ${pad(T(f.lo_c),5)}${bar} ${pad(T(f.hi_c),5)}  ${pad((f.rain_pct??'-')+'%',4)}`);
+      await sleep(60);
+    }
+  }
+  const src=(Array.isArray(d.sources)?d.sources:[]).filter(u=>/^https:\/\//.test(u)).slice(0,3);
+  if(src.length){const p=print('  SRC: ','dim');src.forEach((u,i)=>{const a=document.createElement('a');a.href=u;a.target='_blank';a.rel='noopener';try{a.textContent=new URL(u).hostname}catch{a.textContent=u}p.append(a);if(i<src.length-1)p.append(' · ')})}
+  print('');
+}
+
+const HELP=[
+['weather <city>','current conditions + 5-day outlook'],
+['weather here','use your phone\'s GPS'],
+['again','refresh the last city'],
+['units','toggle Celsius / Fahrenheit'],
+['theme','cycle phosphor: green, amber, white'],
+['history','list previous commands'],
+['date','show system date'],
+['clear','clear the screen'],
+];
+async function run(line){
+  const raw=line.trim();if(!raw)return;
+  print('C:\\WX> '+raw,'dim');
+  st.hist=[...st.hist.filter(h=>h!==raw),raw].slice(-30);store.set('hist',st.hist);hi=st.hist.length;
+  const [c,...rest]=raw.split(/\s+/);const arg=rest.join(' ');
+  switch(c.toLowerCase()){
+    case 'help':case '?':print('AVAILABLE COMMANDS:','hi');HELP.forEach(([a,b])=>print('  '+pad(a,16)+b));print('  TIP: just typing a city name works too.','dim');break;
+    case 'weather':case 'wx':case 'w':await weather(arg);break;
+    case 'again':case 'r':await weather('');break;
+    case 'units':st.units=arg?.toUpperCase()==='F'||(!arg&&st.units==='C')?'F':'C';store.set('units',st.units);print('UNITS SET TO '+st.units,'hi');break;
+    case 'theme':{const n=themes.includes(arg)?arg:themes[(themes.indexOf(st.theme)+1)%3];st.theme=n;store.set('theme',n);applyTheme();print('PHOSPHOR: '+n.toUpperCase(),'hi');break}
+    case 'clear':case 'cls':out.textContent='';break;
+    case 'history':st.hist.forEach((h,i)=>print(' '+pad(i+1,3)+h));break;
+    case 'date':print(new Date().toString().toUpperCase());break;
+    case 'exit':print('NICE TRY. THERE IS NO ESCAPE.','warn');break;
+    default:await weather(raw);
+  }
+}
+
+let hi=st.hist.length;
+$('f').addEventListener('submit',async e=>{e.preventDefault();if(st.busy)return;const v=cmd.value;cmd.value='';st.busy=true;try{await run(v)}finally{st.busy=false;cmd.focus({preventScroll:true})}});
+cmd.addEventListener('keydown',e=>{
+  if(e.key==='ArrowUp'&&hi>0){hi--;cmd.value=st.hist[hi];e.preventDefault()}
+  else if(e.key==='ArrowDown'){hi=Math.min(st.hist.length,hi+1);cmd.value=st.hist[hi]||'';e.preventDefault()}
+});
+$('keys').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b||st.busy)return;const c=b.dataset.c;
+  if(c.endsWith(' ')){cmd.value=c;cmd.focus();return}
+  st.busy=true;try{await run(c)}finally{st.busy=false}});
+document.getElementById('crt').addEventListener('click',e=>{if(e.target===out||e.target.classList?.contains('l'))cmd.focus({preventScroll:true})});
+
+(async()=>{
+  const boot=['WX-TERM BIOS (C) 1987 PHOSPHOR SYSTEMS','MEMORY TEST ....... 640K OK','MODEM ............. 2400 BAUD','SAT-LINK .......... STANDBY',''];
+  for(const b of boot)await type(b,'dim',6);
+  await type('READY. TYPE "help" OR A CITY NAME.','hi',10);
+  if(st.last)print(`LAST STATION: ${st.last.toUpperCase()}  (tap AGAIN)`,'dim');
+  print('');
+})();
+}
+</script>
+</body>
+</html>
