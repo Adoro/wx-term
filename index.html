@@ -106,10 +106,16 @@ async function geocode(place){
   return {lat:r.latitude,lon:r.longitude,name:r.name,region:r.admin1||'',country:r.country||''};
 }
 function gps(){return new Promise((ok,no)=>{if(!navigator.geolocation||!window.isSecureContext)return no({code:0});navigator.geolocation.getCurrentPosition(p=>ok({lat:p.coords.latitude,lon:p.coords.longitude,name:'Your location',region:'',country:''}),no,{timeout:12000,maximumAge:600000})})}
-async function ipLoc(){const r=await getJSON('https://get.geojs.io/v1/ip/geo.json');if(!r.latitude)return null;return {lat:+r.latitude,lon:+r.longitude,name:(r.city||r.region||'Approx. location'),region:r.region||'',country:r.country||''}}
+async function ipLoc(){const r=await getJSON('https://get.geojs.io/v1/ip/geo.json');if(!r.latitude)return null;return {lat:+r.latitude,lon:+r.longitude,name:(r.city||r.region||'Approx. location'),region:r.region||'',country:r.country||'',near:true}}
 const GPS_ERR={0:'GPS NOT AVAILABLE IN THIS BROWSER.',1:'LOCATION PERMISSION DENIED.',2:'NO GPS FIX. Is location turned on?',3:'GPS TIMED OUT.'};
+async function nameOf(l){
+  try{const r=await getJSON(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${l.lat}&longitude=${l.lon}&localityLanguage=en`);
+    const n=r.city||r.locality;if(n)return {...l,name:n,region:r.principalSubdivision||'',country:r.countryName||'',near:true}}catch{}
+  try{const r=await ipLoc();if(r)return {...l,name:r.name,region:r.region,country:r.country,near:true}}catch{}
+  return l;
+}
 async function here(){
-  try{return await gps()}catch(e){
+  try{const l=await gps();print('  GPS FIX: '+l.lat.toFixed(2)+', '+l.lon.toFixed(2),'dim');return await nameOf(l)}catch(e){
     print('  WARN: '+(GPS_ERR[e?.code]??GPS_ERR[2]),'warn wrap');
     if(e?.code===1){print('  FIX: tap the icon left of the address bar > Permissions > Location > Allow.','dim wrap');print('  Also check Android Settings > Location is on, and Chrome has location permission.','dim wrap')}
     print('  FALLBACK: estimating location from your network...','dim wrap');
@@ -121,14 +127,16 @@ async function here(){
 async function fetchWx(loc){
   const u=`https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&timezone=auto&forecast_days=5`+
     '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m'+
-    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max';
+    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'+
+    '&hourly=precipitation_probability,precipitation&forecast_hours=12';
   const w=await getJSON(u),c=w.current,dl=w.daily,[code,cond]=WMO(c.weather_code);
   return {
-    location:loc.name+(loc.region&&loc.region!==loc.name?', '+loc.region:''),country:loc.country,
+    near:!!loc.near,location:loc.name+(loc.region&&loc.region!==loc.name?', '+loc.region:''),country:loc.country,
     observed:String(c.time).slice(11,16)+' LOCAL',condition:cond,code,
     temp_c:c.temperature_2m,feels_c:c.apparent_temperature,humidity:c.relative_humidity_2m,
     wind_kph:c.wind_speed_10m,wind_dir:DIRS[Math.round(c.wind_direction_10m/45)%8],
     forecast:dl.time.map((t,i)=>({day:new Date(t+'T12:00').toLocaleDateString('en',{weekday:'short'}),code:WMO(dl.weather_code[i])[0],hi_c:dl.temperature_2m_max[i],lo_c:dl.temperature_2m_min[i],rain_pct:dl.precipitation_probability_max[i]})),
+    hourly:(w.hourly?.time||[]).map((t,i)=>({h:String(t).slice(11,16),pct:w.hourly.precipitation_probability[i],mm:w.hourly.precipitation[i]})),
     sources:['https://open-meteo.com/']
   };
 }
@@ -136,7 +144,7 @@ async function fetchWx(loc){
 async function weather(place){
   place=place.trim()||st.last;
   if(!place){print('USAGE: weather <city>   or   weather here','warn');return}
-  await type(`> DIALING SAT-LINK FOR "${place.toUpperCase()}"`,'dim',8);
+  await type(`> DIALING SAT-LINK FOR "${/^(here|me|gps)$/i.test(place)?'YOUR LOCATION':place.toUpperCase()}"`,'dim',8);
   const sp='|/-\\',line=print('','dim');let i=0;const t0=Date.now();
   const iv=setInterval(()=>{const s=(Date.now()-t0)/1000;const bars=Math.min(12,Math.floor(s*8));line.textContent=`  [${'#'.repeat(bars)}${'.'.repeat(12-bars)}] ${sp[i++%4]} RECEIVING...`;scroll()},80);
   let d;
@@ -155,7 +163,7 @@ async function render(d){
   const code=ART[d.code]?d.code:'cloudy';
   print('');
   print('+'+'='.repeat(30)+'+','dim');
-  print('  '+String(d.location||'').toUpperCase()+(d.country?', '+String(d.country).toUpperCase():''),'hi');
+  print('  '+(d.near?'NEAR ':'')+String(d.location||'').toUpperCase()+(d.country?', '+String(d.country).toUpperCase():''),'hi');
   print('  OBS '+String(d.observed||'NOW'),'dim');
   print('+'+'='.repeat(30)+'+','dim');
   const info=[
@@ -165,7 +173,20 @@ async function render(d){
     'WIND  '+String(d.wind_dir||'')+' '+W(d.wind_kph),
     'HUMID '+(d.humidity??'--')+'%'
   ];
-  for(let r=0;r<5;r++){print(ART[code][r]+(info[r]||''),r===1?'hi':'');await sleep(40)}
+  for(let r=0;r<5;r++){print(ART[code][r]+' '+(info[r]||''),r===1?'hi':'');await sleep(40)}
+  const hr=Array.isArray(d.hourly)?d.hourly.slice(0,12):[];
+  if(hr.length){
+    print('');print(' RAIN NEXT 12 HOURS','inv');
+    const wet=hr.find(x=>(+x.mm||0)>=0.1||(+x.pct||0)>=50);
+    print(wet?'  RAIN LIKELY FROM '+wet.h+'. BRING AN UMBRELLA.':'  LOOKS DRY. NO UMBRELLA NEEDED.',wet?'warn wrap':'hi wrap');
+    print(' TIME  CHANCE        %  MM','dim');
+    for(const x of hr){
+      const pc=Math.max(0,Math.min(100,+x.pct||0)),n=Math.round(pc/10);
+      const mm=+x.mm||0;
+      print(` ${pad(x.h,5)} ${'#'.repeat(n)}${'.'.repeat(10-n)} ${pad(String(Math.round(pc)).padStart(3)+'%',5)} ${mm?mm.toFixed(1):' - '}`,mm>=0.1?'hi':pc>=30?'':'dim');
+      await sleep(30);
+    }
+  }
   const fc=Array.isArray(d.forecast)?d.forecast.slice(0,5):[];
   if(fc.length){
     print('');print(' 5-DAY OUTLOOK','inv');print(' DAY WX   LO            HI     RAIN','dim');
