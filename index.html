@@ -105,7 +105,18 @@ async function geocode(place){
   const r=g.results?.[0];if(!r)return null;
   return {lat:r.latitude,lon:r.longitude,name:r.name,region:r.admin1||'',country:r.country||''};
 }
-function here(){return new Promise((ok,no)=>{if(!navigator.geolocation)return no(new Error('no gps'));navigator.geolocation.getCurrentPosition(p=>ok({lat:p.coords.latitude,lon:p.coords.longitude,name:'Your location',region:'',country:''}),no,{timeout:10000})})}
+function gps(){return new Promise((ok,no)=>{if(!navigator.geolocation||!window.isSecureContext)return no({code:0});navigator.geolocation.getCurrentPosition(p=>ok({lat:p.coords.latitude,lon:p.coords.longitude,name:'Your location',region:'',country:''}),no,{timeout:12000,maximumAge:600000})})}
+async function ipLoc(){const r=await getJSON('https://get.geojs.io/v1/ip/geo.json');if(!r.latitude)return null;return {lat:+r.latitude,lon:+r.longitude,name:(r.city||r.region||'Approx. location'),region:r.region||'',country:r.country||''}}
+const GPS_ERR={0:'GPS NOT AVAILABLE IN THIS BROWSER.',1:'LOCATION PERMISSION DENIED.',2:'NO GPS FIX. Is location turned on?',3:'GPS TIMED OUT.'};
+async function here(){
+  try{return await gps()}catch(e){
+    print('  WARN: '+(GPS_ERR[e?.code]??GPS_ERR[2]),'warn wrap');
+    if(e?.code===1){print('  FIX: tap the icon left of the address bar > Permissions > Location > Allow.','dim wrap');print('  Also check Android Settings > Location is on, and Chrome has location permission.','dim wrap')}
+    print('  FALLBACK: estimating location from your network...','dim wrap');
+    try{const l=await ipLoc();if(l){print('  (approximate, may be off by a city or two)','dim wrap');return l}}catch{}
+    throw {code:-1};
+  }
+}
 
 async function fetchWx(loc){
   const u=`https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&timezone=auto&forecast_days=5`+
@@ -134,7 +145,7 @@ async function weather(place){
     if(!loc){clearInterval(iv);line.textContent='  [ABORT]';print(`ERR 404: NO STATION FOUND FOR "${place.toUpperCase()}"`,'err');return}
     d=await fetchWx(loc);
   }catch(e){clearInterval(iv);line.textContent='  [ABORT]';
-    print(e?.code===1?'ERR 403: LOCATION PERMISSION DENIED.':'ERR 503: SAT-LINK DOWN. Check your connection and retry.','err');return}
+    print(e?.code===-1?'ERR 403: COULD NOT FIND YOUR LOCATION. Try: weather <city>':'ERR 503: SAT-LINK DOWN. Check your connection and retry.','err');return}
   clearInterval(iv);line.textContent='  [############] OK';
   st.last=place;store.set('last',place);
   await render(d);

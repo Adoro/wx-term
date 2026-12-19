@@ -10,7 +10,7 @@ Live data from [Open-Meteo](https://open-meteo.com/) (free, no API key).
 | Command | What it does |
 | --- | --- |
 | `weather <city>` or just `<city>` | Current conditions + 5-day outlook |
-| `weather here` | Use your device's GPS |
+| `weather here` | Use your device's GPS (falls back to an approximate network location) |
 | `again` | Refresh the last city |
 | `units` | Toggle Celsius / Fahrenheit |
 | `theme` | Cycle phosphor colour: green, amber, white |
